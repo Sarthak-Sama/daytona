@@ -2,13 +2,19 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isFailure, relativeTime, stepOf, type ConsoleEntry, type NetworkEntry, type Recording } from '@/lib/steps';
 
-export type DockTab = 'console' | 'network' | 'server' | 'detective';
+export type DockTab = 'console' | 'network' | 'server' | 'steps' | 'detective';
 type Props = {
   recording?: Recording & { available?: boolean }; source: 'tester' | 'live'; onSource?: (source: 'tester' | 'live') => void; liveAvailable?: boolean;
   selectedStep?: number; onSelectStep?: (n: number) => void;
   tab: DockTab; onTab: (tab: DockTab) => void;
   server?: ReactNode; detective?: ReactNode; detectiveBadge?: ReactNode;
+  /** Optional Steps tab content (shown only when given). */
+  steps?: ReactNode; stepsBadge?: ReactNode;
+  /** Select one network request (e.g. from an X-Ray pin). Change `key` to re-trigger. */
+  focusRequest?: { id: number; key: number };
   expanded: boolean; onToggle: () => void;
+  /** 'close' when the dock lives in a drawer: the chevron dismisses it. */
+  toggleStyle?: 'collapse' | 'close';
 };
 
 const pretty = (value?: string) => { if (!value) return ''; try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; } };
@@ -23,23 +29,29 @@ export default function DevtoolsDock(props: Props) {
     { id: 'console', label: 'Console', badge: errors ? <span className="rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-200">{errors}</span> : null },
     { id: 'network', label: 'Network', badge: failed ? <span className="rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-200">{failed} failed</span> : recording?.network.length ? <span className="text-[10px] text-stone-500">{recording.network.length}</span> : null },
     { id: 'server', label: 'Server' },
-    { id: 'detective', label: 'AI Detective', badge: props.detectiveBadge },
+    ...(props.steps !== undefined ? [{ id: 'steps' as const, label: 'Steps', badge: props.stepsBadge }] : []),
+    ...(props.detective !== undefined ? [{ id: 'detective' as const, label: 'AI Detective', badge: props.detectiveBadge }] : []),
   ];
-  return <section aria-label="Developer tools" className="flex min-h-0 flex-col border-t border-white/10 bg-[#0c0d0d]">
-    <div className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-white/10 px-2">
-      {tabs.map(t => <button key={t.id} onClick={() => { onTab(t.id); if (!expanded) onToggle(); }} className={`flex h-10 shrink-0 items-center gap-2 border-b-2 px-3 text-xs transition ${tab === t.id && expanded ? 'border-lime-300 text-stone-100' : 'border-transparent text-stone-400 hover:text-stone-200'}`}>{t.label}{t.badge}</button>)}
-      <div className="ml-auto flex shrink-0 items-center gap-2 pl-3">
+  const close = props.toggleStyle === 'close';
+  return <section aria-label="Developer tools" className="flex min-h-0 flex-1 flex-col border-t border-white/10 bg-[#0c0d0d]">
+    {/* Tabs scroll on their own; the source toggle and chevron never scroll away, and wrap below on narrow screens. */}
+    <div className="flex shrink-0 flex-wrap items-center gap-x-1 border-b border-white/10 px-2">
+      <div role="tablist" aria-label="Developer tools panels" className="flex h-10 min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
+        {tabs.map(t => <button key={t.id} role="tab" aria-selected={tab === t.id && expanded} onClick={() => { onTab(t.id); if (!expanded) onToggle(); }} className={`flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs transition sm:px-3 ${tab === t.id && expanded ? 'border-lime-300 text-stone-100' : 'border-transparent text-stone-400 hover:text-stone-200'}`}>{t.label}{t.badge}</button>)}
+      </div>
+      <div className="ml-auto flex h-10 shrink-0 items-center gap-2 pl-1">
         {(tab === 'console' || tab === 'network') && <div role="group" aria-label="Recording source" className="flex rounded-md border border-white/10 p-0.5 font-mono text-[10px] tracking-wide">
-          <button onClick={() => onSource?.('tester')} className={`rounded px-2 py-1 ${source === 'tester' ? 'bg-white/10 text-stone-100' : 'text-stone-500 hover:text-stone-300'}`}>TESTER’S SESSION</button>
-          <button disabled={!liveAvailable} onClick={() => onSource?.('live')} title={liveAvailable ? undefined : 'Take control of the screenshot to get your own live copy'} className={`flex items-center gap-1.5 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-40 ${source === 'live' ? 'bg-lime-300/15 text-lime-100' : 'text-stone-500 hover:text-stone-300'}`}><span className={`h-1.5 w-1.5 rounded-full ${liveAvailable ? 'animate-pulse bg-lime-300' : 'bg-stone-600'}`} />YOUR COPY</button>
+          <button onClick={() => onSource?.('tester')} aria-pressed={source === 'tester'} className={`rounded px-2 py-1 ${source === 'tester' ? 'bg-white/10 text-stone-100' : 'text-stone-500 hover:text-stone-300'}`}><span className="hidden sm:inline">TESTER’S SESSION</span><span className="sm:hidden">TESTER</span></button>
+          <button disabled={!liveAvailable} onClick={() => onSource?.('live')} aria-pressed={source === 'live'} title={liveAvailable ? undefined : 'Take control of the screenshot to get your own live copy'} className={`flex items-center gap-1.5 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-40 ${source === 'live' ? 'bg-lime-300/15 text-lime-100' : 'text-stone-500 hover:text-stone-300'}`}><span className={`h-1.5 w-1.5 rounded-full ${liveAvailable ? 'animate-pulse bg-lime-300' : 'bg-stone-600'}`} />YOUR COPY</button>
         </div>}
-        <button onClick={onToggle} aria-label={expanded ? 'Collapse developer tools' : 'Expand developer tools'} className="flex h-7 w-7 items-center justify-center rounded text-stone-400 hover:bg-white/5 hover:text-stone-100">{expanded ? '▾' : '▴'}</button>
+        <button onClick={onToggle} aria-label={close ? 'Close developer tools' : expanded ? 'Collapse developer tools' : 'Expand developer tools'} className="flex h-7 w-7 items-center justify-center rounded text-stone-400 hover:bg-white/5 hover:text-stone-100">{close ? '✕' : expanded ? '▾' : '▴'}</button>
       </div>
     </div>
     {expanded && <div className="min-h-0 flex-1 overflow-hidden">
       {tab === 'console' && <ConsolePanel {...props} />}
       {tab === 'network' && <NetworkPanel {...props} />}
       {tab === 'server' && <div className="h-full overflow-auto p-4">{props.server}</div>}
+      {tab === 'steps' && <div className="h-full overflow-auto">{props.steps}</div>}
       {tab === 'detective' && <div className="h-full overflow-auto p-4">{props.detective}</div>}
     </div>}
   </section>;
@@ -81,7 +93,7 @@ function ConsolePanel({ recording, selectedStep, onSelectStep }: Props) {
   </div>;
 }
 
-function NetworkPanel({ recording, selectedStep, onSelectStep }: Props) {
+function NetworkPanel({ recording, selectedStep, onSelectStep, focusRequest }: Props) {
   const [selected, setSelected] = useState<number>();
   const [onlyFailed, setOnlyFailed] = useState(false);
   const steps = recording?.steps ?? [];
@@ -94,6 +106,11 @@ function NetworkPanel({ recording, selectedStep, onSelectStep }: Props) {
     const pick = mine.find(isFailure) || mine[0];
     if (pick) setSelected(pick.id);
   }, [selectedStep]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { // An explicit request (X-Ray pin) wins and is scrolled into view.
+    if (!focusRequest) return;
+    setOnlyFailed(false); setSelected(focusRequest.id);
+    setTimeout(() => ref.current?.querySelector(`[data-id="${focusRequest.id}"]`)?.scrollIntoView({ block: 'nearest' }), 60);
+  }, [focusRequest?.key]); // eslint-disable-line react-hooks/exhaustive-deps
   return <div className="flex h-full flex-col">
     <div className="flex shrink-0 items-center gap-2 border-b border-white/[.06] px-3 py-1.5 text-[11px]">
       <button onClick={() => setOnlyFailed(false)} className={`rounded px-2 py-1 ${!onlyFailed ? 'bg-white/10 text-stone-100' : 'text-stone-500 hover:text-stone-300'}`}>Fetch/XHR & documents</button>
@@ -106,7 +123,7 @@ function NetworkPanel({ recording, selectedStep, onSelectStep }: Props) {
           <thead className="sticky top-0 bg-[#0c0d0d] text-left text-[10px] uppercase tracking-wider text-stone-500"><tr><th className="w-12 py-1.5 pl-3 font-normal">Step</th><th className="w-14 font-normal">Status</th><th className="w-16 font-normal">Method</th><th className="font-normal">Name</th><th className="hidden w-16 font-normal lg:table-cell">Type</th><th className="w-16 pr-3 text-right font-normal">Time</th></tr></thead>
           <tbody>{rows.map(entry => {
             const n = stepOf(entry.t, steps); const bad = isFailure(entry); const active = selectedStep === n;
-            return <tr key={entry.id} data-active={active} onClick={() => setSelected(entry.id)} className={`cursor-pointer border-b border-white/[.05] ${selected === entry.id ? 'bg-lime-300/10' : bad ? 'bg-red-500/[.07] hover:bg-red-500/10' : 'hover:bg-white/[.03]'} ${active ? 'shadow-[inset_2px_0_0_#bef264]' : ''}`}>
+            return <tr key={entry.id} data-id={entry.id} data-active={active} onClick={() => setSelected(entry.id)} className={`cursor-pointer border-b border-white/[.05] ${selected === entry.id ? 'bg-lime-300/10' : bad ? 'bg-red-500/[.07] hover:bg-red-500/10' : 'hover:bg-white/[.03]'} ${active ? 'shadow-[inset_2px_0_0_#bef264]' : ''}`}>
               <td className="py-1.5 pl-3"><StepChip n={n} active={active} onClick={() => onSelectStep?.(n)} /></td>
               <td className={bad ? 'text-red-300' : entry.status ? 'text-stone-300' : 'text-stone-500'}>{entry.status ?? (entry.failure ? 'failed' : '…')}</td>
               <td className="text-stone-400">{entry.method}</td>

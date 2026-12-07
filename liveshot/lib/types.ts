@@ -21,6 +21,10 @@ export interface Session {
   status: 'starting' | 'ready' | 'error' | 'closed';
   error?: string;
   createdAt: number; lastInputAt: number;
+  /** 'proxy': same-origin iframe through /api/sessions/[id]/proxy/ (60fps native). 'pixels' (default): screenshot streaming. */
+  transport?: 'proxy' | 'pixels';
+  /** Fork From Any Step: the recorded step this copy was rebuilt at (state replayed from a fresh shop). */
+  atStep?: number;
 }
 
 export interface Investigation {
@@ -31,7 +35,21 @@ export interface Investigation {
   report?: BugReport;
   error?: string;
   startedAt?: number; finishedAt?: number;
+  /** Patch & Prove: the Detective applied a fix in its own copy and verified it live. */
+  fixVerification?: FixVerification;
 }
+
+export interface FixVerification {
+  status: 'verified' | 'failed' | 'skipped';
+  diff: string;               // unified diff of the patch applied, against the original shop files
+  fixedSessionId?: string;    // live session (the AI copy) running the patched app
+  checkSummary: string;       // e.g. "POST /api/checkout returned 200 OK (charged ¥5,760)"
+}
+
+/** Events sent by the injected proxy shim to POST /api/sessions/[id]/telemetry. */
+export type TelemetryEvent =
+  | { type: 'console'; level: 'log' | 'info' | 'warn' | 'error' | 'debug'; text: string; stack?: string; t?: number }
+  | { type: 'step'; action: 'click'; x: number; y: number; target: { label: string; testId?: string; role?: string; tag: string; text?: string }; t?: number };
 
 export interface AgentStep {
   n: number;

@@ -31,6 +31,12 @@ function hybrid(base: MachineDriver): MachineDriver {
     recording: id => base.recording?.(id),
     stepThumb: (id, n) => base.stepThumb?.(id, n),
     resetRecording: base.resetRecording ? id => base.resetRecording!(id) : undefined,
+    spawnProxy: base.spawnProxy ? (capture, name) => base.spawnProxy!(capture, name) : undefined,
+    spawnProxyAt: base.spawnProxyAt ? (capture, name, plan) => base.spawnProxyAt!(capture, name, plan) : undefined,
+    proxyOrigin: base.proxyOrigin ? async id => id.startsWith(DX_PREFIX) ? undefined : base.proxyOrigin!(id) : undefined,
+    capturePageMeta: base.capturePageMeta ? async id => id.startsWith(DX_PREFIX) ? { url: '/', checkout: false } : base.capturePageMeta!(id) : undefined,
+    appendTelemetry: base.appendTelemetry ? (id, event) => { if (!id.startsWith(DX_PREFIX)) base.appendTelemetry!(id, event); } : undefined,
+    restartApp: base.restartApp ? async id => { if (id.startsWith(DX_PREFIX)) throw new Error('Restart is not supported on this copy.'); return base.restartApp!(id); } : undefined,
   };
 }
 let composite: MachineDriver | undefined;

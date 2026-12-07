@@ -19,6 +19,20 @@ export interface NetworkEntry {
 export interface Recording { startedAt: number; steps: RecordedStep[]; console: ConsoleEntry[]; network: NetworkEntry[]; initialThumb?: boolean }
 
 const LIMIT = 500, BODY_LIMIT = 8_000;
+export const emptyRecording = (): Recording => ({ startedAt: Date.now(), steps: [], console: [], network: [] });
+
+/** Clicks on these with nothing interactive around them are reading, not doing. */
+export const PLAIN_TEXT_TAGS = ['div', 'span', 'p', 'dd', 'dt', 'dl', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ul', 'ol', 'strong', 'em', 'b', 'i', 'small', 'section', 'article', 'main', 'header', 'footer', 'aside', 'img', 'svg', 'path', 'body', 'html'];
+export const INTERACTIVE_SELECTOR = 'button,a,input,select,textarea,label,summary,[role],[data-testid],[onclick],[contenteditable]';
+/**
+ * Self-contained source of `(el: Element) => boolean`: true when a click on el is a click on plain text.
+ * Evaluated in pages (Playwright recorder) and inside the proxy shim so both apply the same rule.
+ */
+export const PLAIN_TEXT_CLICK_SOURCE = `function(el){if(!el||!el.tagName)return true;var t=el.tagName.toLowerCase();if(${JSON.stringify(PLAIN_TEXT_TAGS)}.indexOf(t)<0)return false;if(el.closest(${JSON.stringify(INTERACTIVE_SELECTOR)}))return false;for(var n=el;n&&n!==document.body;n=n.parentElement){try{if(getComputedStyle(n).cursor==='pointer')return false}catch(e){}}return true}`;
+/** Server-side rule for an already-resolved target (shim telemetry). */
+export function isPlainTextTarget(target: Pick<StepTarget, 'tag' | 'testId' | 'role'>): boolean {
+  return PLAIN_TEXT_TAGS.includes(target.tag.toLowerCase()) && !target.testId && !target.role;
+}
 const clip = (value: string, max = BODY_LIMIT) => value.length <= max ? value : `${value.slice(0, max)}\n… ${value.length - max} more bytes`;
 const levels: Record<string, ConsoleEntry['level']> = { warning: 'warn', error: 'error', info: 'info', debug: 'debug', log: 'log' };
 
@@ -78,7 +92,7 @@ export class Recorder {
     return value;
   }
 
-  reset() { this.recording = { startedAt: Date.now(), steps: [], console: [], network: [] }; this.thumbs.clear(); this.pendingThumb = 0; }
+  reset() { this.recording = emptyRecording(); this.thumbs.clear(); this.pendingThumb = 0; }
 
   /** Call before the action is performed so the target is described as the user saw it. */
   async beforeInput(event: InputEvent) {
@@ -86,7 +100,10 @@ export class Recorder {
     const last = this.recording.steps.at(-1);
     if (event.type === 'type' && last?.action === 'type' && Date.now() - last.t < 4000) { last.text = (last.text || '') + event.text; last.t = Date.now(); this.pendingThumb = last.n; return; }
     if (event.type === 'scroll' && last?.action === 'scroll' && last.direction === event.direction && Date.now() - last.t < 2000) { last.t = Date.now(); this.pendingThumb = last.n; return; }
-    const target = event.type === 'nav' ? undefined : await describe(this.page, 'x' in event ? { x: event.x, y: event.y } : undefined).catch(() => undefined);
+    const described = event.type === 'nav' ? undefined : await describe(this.page, 'x' in event ? { x: event.x, y: event.y } : undefined).catch(() => undefined);
+    // A click on plain text (e.g. "Total JPY¥3,200") is not an action worth a step.
+    if (event.type === 'click' && described?.plain) return;
+    const target = described?.target;
     const base = { url: this.page.url(), target };
     const step = event.type === 'click' ? this.addStep({ ...base, action: 'click', x: event.x, y: event.y })
       : event.type === 'type' ? this.addStep({ ...base, action: 'type', text: event.text })
@@ -106,10 +123,11 @@ export class Recorder {
   }
 }
 
-async function describe(page: Page, point?: { x: number; y: number }): Promise<StepTarget | undefined> {
-  return page.evaluate(point => {
+async function describe(page: Page, point?: { x: number; y: number }): Promise<{ target?: StepTarget; plain: boolean }> {
+  return page.evaluate(({ point, plainSource }) => {
     const raw = point ? document.elementFromPoint(point.x, point.y) : document.activeElement;
-    if (!raw || raw === document.body) return undefined;
+    if (!raw || raw === document.body) return { plain: !!point };
+    const plain = !!point && (new Function(`return (${plainSource})`)() as (el: Element) => boolean)(raw);
     const el = (raw.closest('[data-testid],button,a,input,select,textarea,label,[role]') || raw) as HTMLElement;
     const testId = el.closest('[data-testid]')?.getAttribute('data-testid') || undefined;
     const tag = el.tagName.toLowerCase();
@@ -117,6 +135,6 @@ async function describe(page: Page, point?: { x: number; y: number }): Promise<S
     const text = (el.innerText || (el as HTMLInputElement).value || '').trim().replace(/\s+/g, ' ').slice(0, 60);
     const role = el.getAttribute('role') || (tag === 'button' ? 'button' : tag === 'a' ? 'link' : ['input', 'textarea'].includes(tag) ? 'textbox' : undefined);
     const label = aria || text || testId || tag;
-    return { label, testId, role, tag, text: text || undefined };
-  }, point);
+    return { plain, target: { label, testId, role, tag, text: text || undefined } };
+  }, { point, plainSource: PLAIN_TEXT_CLICK_SOURCE });
 }

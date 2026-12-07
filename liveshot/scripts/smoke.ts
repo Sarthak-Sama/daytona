@@ -21,12 +21,20 @@ async function main() {
  assert.ok(capture.id && capture.url);
  const still=await fetch(`${base}/api/captures/${capture.id}/still`); assert.ok(still.ok); assert.ok(still.headers.get('content-type')?.startsWith('image/')); assert.ok((await still.arrayBuffer()).byteLength>1000);
  const one=await json(`/api/captures/${capture.id}/sessions`,{method:'POST',body:'{}'}); await ready(one.sessionId);
- const before=await json(`/api/sessions/${one.sessionId}/frame`);
- // Bag navigation changes pixels without changing the captured cart, irrespective of its current state.
- await input(one.sessionId,{type:'click',x:934,y:73});
- let after=await json(`/api/sessions/${one.sessionId}/frame`);
- if (before.image===after.image) { await input(one.sessionId,{type:'click',x:180,y:73}); after=await json(`/api/sessions/${one.sessionId}/frame`); }
- assert.notEqual(before.image,after.image,'Click should change the real shop frame');
+ const meta=await json(`/api/sessions/${one.sessionId}`);
+ if (meta.transport==='proxy') {
+  // Proxy copies run the real app in the viewer's iframe: check the shim is injected and API traffic is recorded.
+  const page=await (await fetch(`${base}/api/sessions/${one.sessionId}/proxy`)).text(); assert.ok(page.includes('liveshot-shim'),'Proxy HTML must carry the shim');
+  const state=await json(`/api/sessions/${one.sessionId}/proxy/api/state`); assert.ok(state.session,'Proxied /api/state must return the copy state');
+  const rec=await json(`/api/sessions/${one.sessionId}/recording`); assert.ok(rec.network.some((n:{url:string})=>n.url.includes('/api/state')),'Proxy traffic must be recorded');
+ } else {
+  const before=await json(`/api/sessions/${one.sessionId}/frame`);
+  // Bag navigation changes pixels without changing the captured cart, irrespective of its current state.
+  await input(one.sessionId,{type:'click',x:934,y:73});
+  let after=await json(`/api/sessions/${one.sessionId}/frame`);
+  if (before.image===after.image) { await input(one.sessionId,{type:'click',x:180,y:73}); after=await json(`/api/sessions/${one.sessionId}/frame`); }
+  assert.notEqual(before.image,after.image,'Click should change the real shop frame');
+ }
  const two=await json(`/api/captures/${capture.id}/sessions`,{method:'POST',body:'{}'}); await ready(two.sessionId); assert.notEqual(one.sessionId,two.sessionId);
  const original=await json(`/api/sessions/${golden}/frame`); assert.equal(frame.image,original.image,'Copy input must not change golden pixels');
  // Free copies so Detective can reserve a protected investigation slot under the default quota.

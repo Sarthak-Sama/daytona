@@ -5,8 +5,11 @@ import { config } from './config';
 import { store, persistStore } from './store';
 import { kickFrames } from './frames';
 import { getDriver, getGoldenMachine } from './machine';
+import { DX_PREFIX } from './machine/daytona-exec';
 import type { Capture, Session } from './types';
-import type { InputEvent } from './machine/driver';
+import type { Recording } from './recorder';
+import type { BranchPlan, InputEvent } from './machine/driver';
+import { stepOf } from './steps';
 export { getDriver };
 
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
@@ -55,6 +58,15 @@ export function getSession(id: string): Session {
 async function validSession(session: Session): Promise<boolean> {
   if (session.status !== 'ready' || !session.sandboxId) return false;
   if (runtime.validated.has(session.id)) return true;
+  const driver = getDriver();
+  // Proxy copies have no browser: probe the app server directly instead of rendering a page.
+  if (session.transport === 'proxy' && driver.proxyOrigin) {
+    try {
+      const origin = await driver.proxyOrigin(session.sandboxId);
+      if (!origin || !(await fetch(`${origin}/health`, { signal: AbortSignal.timeout(2000) })).ok) throw new Error('down');
+      runtime.validated.add(session.id); return true;
+    } catch { session.status = 'closed'; persistStore(); return false; }
+  }
   try { await withMachine(session.sandboxId, () => getDriver().screenshot(session.sandboxId)); runtime.validated.add(session.id); return true; }
   catch { session.status = 'closed'; persistStore(); return false; }
 }
@@ -75,6 +87,8 @@ export async function getGoldenSession(): Promise<Session> {
   try { return await runtime.golden; } catch (error) { runtime.golden = undefined; throw error; }
 }
 function investigationRunning(sessionId: string) { return [...store.investigations.values()].some(i => i.sessionId === sessionId && (i.status === 'starting' || i.status === 'running')); }
+/** A verified Patch & Prove copy stays alive as the proof; never evict or idle-close it. */
+export function isVerifiedFixSession(sessionId: string) { return [...store.investigations.values()].some(i => i.fixVerification?.status === 'verified' && i.fixVerification.fixedSessionId === sessionId); }
 export async function closeSession(id: string): Promise<void> {
   const session = getSession(id);
   if (session.kind === 'tester') throw new ApiError(409, 'The tester machine cannot be deleted here.');
@@ -84,25 +98,31 @@ export async function closeSession(id: string): Promise<void> {
   persistStore();
   if (session.sandboxId) await withMachine(session.sandboxId, () => getDriver().destroy(session.sandboxId));
 }
-async function quotaSlot(prewarm: boolean) {
-  const live = [...store.sessions.values()].filter(s => s.kind !== 'tester' && (s.status === 'ready' || s.status === 'starting'));
-  if (live.length < config.maxLiveSessions) return;
+async function quotaSlot(prewarm: boolean, proxy: boolean) {
+  // Proxy copies are a bare `node server.js` (no browser), so they get their own, larger budget.
+  const limit = proxy ? config.maxLiveSessions * 4 : config.maxLiveSessions;
+  const live = [...store.sessions.values()].filter(s => s.kind !== 'tester' && (s.status === 'ready' || s.status === 'starting') && (s.transport === 'proxy') === proxy && !isVerifiedFixSession(s.id));
+  if (live.length < limit) return;
   if (prewarm) throw new ApiError(409, 'No room for a prewarmed copy.');
   const evict = live.filter(s => s.status === 'ready' && !investigationRunning(s.id) && !runtime.chains.has(s.sandboxId)).sort((a, b) => a.lastInputAt - b.lastInputAt)[0];
   if (!evict) throw new ApiError(409, 'All copies are busy. Try again when a copy is idle.');
   await closeSession(evict.id);
 }
-async function reserveSession(captureId: string, kind: 'human' | 'ai', label?: string, prewarm = false): Promise<Session> {
+async function reserveSession(captureId: string, kind: 'human' | 'ai', label?: string, prewarm = false, branch?: { atStep: number; plan: BranchPlan }): Promise<Session> {
   const capture = getCapture(captureId);
   let session!: Session;
+  const driver = getDriver();
+  // Human viewers in local mode get a browserless copy viewed natively through the proxy iframe.
+  const proxy = kind === 'human' && !!driver.spawnProxy;
   const reservation = runtime.quota.catch(() => {}).then(async () => {
-    await quotaSlot(prewarm);
+    await quotaSlot(prewarm, proxy);
     const count = [...store.sessions.values()].filter(s => s.captureId === captureId && s.kind === 'human').length;
-    session = { id: nanoid(16), captureId, kind, label: label || (kind === 'ai' ? 'AI Detective' : count ? `Copy ${count + 1}` : 'You'), sandboxId: '', status: 'starting', createdAt: Date.now(), lastInputAt: Date.now() };
+    session = { id: nanoid(16), captureId, kind, label: label || (kind === 'ai' ? 'AI Detective' : count ? `Copy ${count + 1}` : 'You'), sandboxId: '', status: 'starting', createdAt: Date.now(), lastInputAt: Date.now(), transport: proxy ? 'proxy' : 'pixels', ...(branch ? { atStep: branch.atStep } : {}) };
     store.sessions.set(session.id, session); if (prewarm) store.prewarmed.set(captureId, session.id); persistStore();
     const job = (async () => {
       try {
-        const result = await withMachine(capture.sourceRef, () => getDriver().spawn(capture, `ls-${kind}-${session.id}`));
+        const name = `ls-${kind}-${session.id}`;
+        const result = await withMachine(capture.sourceRef, () => branch ? driver.spawnProxyAt!(capture, name, branch.plan) : proxy ? driver.spawnProxy!(capture, name) : driver.spawn(capture, name));
         session.sandboxId = result.sandboxId;
         if (session.status === 'closed') await getDriver().destroy(result.sandboxId);
         else { session.status = 'ready'; runtime.validated.add(session.id); }
@@ -115,16 +135,43 @@ async function reserveSession(captureId: string, kind: 'human' | 'ai', label?: s
   await reservation;
   return session;
 }
-export async function createSession(captureId: string, kind: 'human' | 'ai', label?: string): Promise<Session> {
+/** The mutating API calls and drawer state that rebuild the app as it was right after step `atStep`. */
+function branchPlan(recording: Recording, atStep: number): BranchPlan {
+  const apiPath = (url: string) => { try { const u = new URL(url, 'http://local'); return `${u.pathname}${u.search}`; } catch { return ''; } };
+  const requests = recording.network
+    .filter(n => n.method.toUpperCase() !== 'GET' && n.resourceType !== 'document')
+    .map(n => ({ n, path: apiPath(n.url) }))
+    .filter(({ n, path }) => path.startsWith('/api/') && !path.startsWith('/api/debug/') && stepOf(n.t, recording.steps) <= atStep)
+    .sort((a, b) => a.n.t - b.n.t || a.n.id - b.n.id)
+    .map(({ n, path }) => ({ method: n.method.toUpperCase(), path, ...(n.requestBody !== undefined ? { body: n.requestBody } : {}) }));
+  let checkout = false;
+  for (const step of recording.steps) {
+    if (step.n > atStep) break;
+    const testId = step.target?.testId;
+    if (testId === 'bag-button') checkout = true;
+    else if (testId && (['continue-shopping', 'logo', 'empty-shop'].includes(testId) || /confirmed|close/.test(testId))) checkout = false;
+  }
+  return { requests, checkout };
+}
+export async function createSession(captureId: string, kind: 'human' | 'ai', label?: string, options: { atStep?: number } = {}): Promise<Session> {
   getCapture(captureId);
-  const id = kind === 'human' ? store.prewarmed.get(captureId) : undefined;
+  let branch: { atStep: number; plan: BranchPlan } | undefined;
+  if (kind === 'human' && options.atStep !== undefined) {
+    const driver = getDriver();
+    if (!driver.spawnProxyAt) throw new ApiError(409, 'Branching needs local mode.');
+    const { captureRecording } = await import('./recording');
+    const recording = await captureRecording(captureId);
+    if (!recording.available) throw new ApiError(400, 'This capture has no recorded steps to branch from.');
+    const last = recording.steps.at(-1)?.n ?? 0;
+    if (options.atStep < last) branch = { atStep: options.atStep, plan: branchPlan(recording, options.atStep) };
+  }
+  const id = kind === 'human' && !branch ? store.prewarmed.get(captureId) : undefined;
   if (id) {
     store.prewarmed.delete(captureId);
     const session = store.sessions.get(id);
     if (session && (session.status === 'ready' || session.status === 'starting')) { session.lastInputAt = Date.now(); if (label) session.label = label; persistStore(); void prewarmCapture(captureId); return session; }
   }
-  const session = await reserveSession(captureId, kind, label);
-  return session;
+  return reserveSession(captureId, kind, label, false, branch);
 }
 export async function prewarmCapture(captureId: string) {
   if (!config.prewarm || store.prewarmed.has(captureId)) return;
@@ -175,22 +222,23 @@ function dimensions(buffer: Buffer, mime: string): { width: number; height: numb
   if (mime === 'image/svg+xml') { const s = buffer.toString(); return { width: Number(s.match(/width="(\d+)"/)?.[1]) || 1024, height: Number(s.match(/height="(\d+)"/)?.[1]) || 768 }; }
   throw new Error('Unsupported screenshot dimensions.');
 }
-export async function captureGolden(note?: string): Promise<Capture> {
-  const golden = await getGoldenSession();
-  const capture = await withMachine(golden.sandboxId, async () => {
+/** Freeze a live machine into a new capture: still, state, logs, page meta and recording. */
+async function captureFrom(source: Session, note?: string): Promise<Capture> {
+  const capture = await withMachine(source.sandboxId, async () => {
     const driver = getDriver(); const id = nanoid(10);
-    const frame = await driver.screenshot(golden.sandboxId); const bytes = Buffer.from(frame.base64, 'base64');
+    // Proxy copies render a one-shot headless page of their origin at the golden viewport.
+    const frame = await driver.screenshot(source.sandboxId); const bytes = Buffer.from(frame.base64, 'base64');
     const size = dimensions(bytes, frame.mime);
     const suffix = frame.mime === 'image/png' ? 'png' : frame.mime === 'image/svg+xml' ? 'svg' : 'jpg';
     const stillPath = path.join(config.dataDir, 'captures', `${id}.${suffix}`);
     await fs.mkdir(path.dirname(stillPath), { recursive: true }); await fs.writeFile(stillPath, bytes);
-    const logs = await driver.exec(golden.sandboxId, 'tail -n 200 logs/app.log', { timeoutSec: 10 });
-    const state = await driver.exec(golden.sandboxId, `curl -fsS localhost:${driver.mode === 'local' ? '$PORT' : '3000'}/api/debug/state`, { timeoutSec: 10 });
+    const logs = await driver.exec(source.sandboxId, 'tail -n 200 logs/app.log', { timeoutSec: 10 });
+    const state = await driver.exec(source.sandboxId, `curl -fsS localhost:${driver.mode === 'local' ? '$PORT' : '3000'}/api/debug/state`, { timeoutSec: 10 });
     let debugState: unknown; try { debugState = JSON.parse(state.output); } catch { throw new Error('Could not read captured state.'); }
-    const directGolden = config.forkSource === 'golden' && driver.mode === 'fork';
-    const sourceRef = directGolden ? golden.sandboxId : (await driver.capture(golden.sandboxId, id)).sourceRef;
+    const directGolden = source.kind === 'tester' && config.forkSource === 'golden' && driver.mode === 'fork';
+    const sourceRef = directGolden ? source.sandboxId : (await driver.capture(source.sandboxId, id)).sourceRef;
     if (directGolden) store.locked = true;
-    await import('./recording').then(m => m.saveCaptureRecording(golden.sandboxId, id));
+    await import('./recording').then(m => m.saveCaptureRecording(source.sandboxId, id));
     const result: Capture = { id, createdAt: Date.now(), mode: driver.mode, stillPath, ...size, sourceRef, logsTail: logs.exitCode === 0 ? logs.output : '', debugState, ...(note ? { note } : {}) };
     store.captures.set(id, result); persistStore(); return result;
   });
@@ -198,6 +246,24 @@ export async function captureGolden(note?: string): Promise<Capture> {
   // Fire-and-forget: the diagnosis should arrive with the screenshot, but must never fail or delay the capture response.
   void import('./agent/detective').then(m => m.startInvestigation(capture.id)).catch(error => console.error('[liveshot] auto-investigation failed:', error instanceof Error ? error.message : 'unknown error'));
   return capture;
+}
+export async function captureGolden(note?: string): Promise<Capture> {
+  return captureFrom(await getGoldenSession(), note);
+}
+/** Recursive Snap: capture any ready viewer (or AI) copy as a new shareable capture. */
+export async function captureSession(sessionId: string, note?: string): Promise<Capture> {
+  const session = getSession(sessionId);
+  if (session.kind === 'tester') return captureGolden(note);
+  if (session.status !== 'ready' || !session.sandboxId) throw new ApiError(409, 'This copy is not ready.');
+  if (session.sandboxId.startsWith(DX_PREFIX)) throw new ApiError(409, 'This copy cannot be captured.');
+  session.lastInputAt = Date.now(); persistStore();
+  return captureFrom(session, note);
+}
+export function updateCaptureNote(id: string, note: string) {
+  const capture = getCapture(id);
+  if (note) capture.note = note; else delete capture.note;
+  persistStore();
+  return captureMetadata(id);
 }
 export function captureMetadata(id: string) {
   const capture = getCapture(id);

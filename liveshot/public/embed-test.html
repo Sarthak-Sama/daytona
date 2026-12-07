@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkout total ignores discount · Issue #482 · acme/shop</title>
+<style>
+  body { margin: 0; background: #0d1117; color: #e6edf3; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 32px 20px 80px; }
+  h1 { font-size: 28px; font-weight: 400; margin: 0 0 6px; } h1 span { color: #7d8590; }
+  .state { display: inline-block; background: #238636; color: #fff; border-radius: 999px; padding: 4px 12px; font-weight: 500; font-size: 13px; margin-right: 8px; }
+  .meta { color: #7d8590; padding-bottom: 16px; border-bottom: 1px solid #30363d; margin-bottom: 24px; }
+  .comment { display: flex; gap: 14px; margin-bottom: 22px; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; flex: none; background: linear-gradient(135deg, #a5d6ff, #7ee787); }
+  .box { flex: 1; min-width: 0; border: 1px solid #30363d; border-radius: 6px; }
+  .head { background: #161b22; border-bottom: 1px solid #30363d; padding: 8px 16px; color: #7d8590; border-radius: 6px 6px 0 0; }
+  .head b { color: #e6edf3; font-weight: 600; }
+  .body { padding: 16px; }
+  .body img { max-width: 100%; border-radius: 6px; display: block; }
+  code { background: #343941; padding: 2px 5px; border-radius: 4px; font-size: 85%; }
+  a { color: #4493f8; }
+  .embed { width: 100%; aspect-ratio: 4 / 3; border: 1px solid #30363d; border-radius: 6px; display: block; background: #121414; }
+  .missing { border: 1px dashed #d29922; color: #d29922; padding: 12px 16px; border-radius: 6px; margin-bottom: 24px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Checkout total ignores the discount code <span>#482</span></h1>
+  <div class="meta"><span class="state">Open</span><b>qa-maria</b> opened this issue 2 hours ago · 2 comments</div>
+  <div id="missing" class="missing" hidden>Add <code>?id=&lt;captureId&gt;</code> to this page's URL (copy it from a <code>/s/&lt;id&gt;</code> link).</div>
+
+  <div class="comment"><div class="avatar"></div><div class="box">
+    <div class="head"><b>qa-maria</b> commented 2 hours ago</div>
+    <div class="body">
+      <p>Applied <code>SAVE20</code> at checkout. The bag shows the discount, but the order is charged the full price. Liveshot capture below.</p>
+      <p><a class="ls-link" href="http://localhost:4000/s/CAPTURE_ID"><img class="ls-img" alt="bug" src="http://localhost:4000/api/captures/CAPTURE_ID/still"></a></p>
+      <p>Hover the screenshot with the Liveshot extension installed and click <b>⚡ Step inside</b>. Without the extension, clicking the image opens the Bug Room.</p>
+    </div>
+  </div></div>
+
+  <div class="comment"><div class="avatar" style="background:linear-gradient(135deg,#ffa657,#f778ba)"></div><div class="box">
+    <div class="head"><b>dev-sam</b> commented 1 hour ago</div>
+    <div class="body">
+      <p>Direct embed, no extension needed (<code>&lt;iframe src="/embed/&lt;id&gt;?wake=1"&gt;</code>):</p>
+      <iframe id="ls-embed" class="embed" title="Liveshot embed" allow="clipboard-write; fullscreen"></iframe>
+    </div>
+  </div></div>
+</div>
+<script>
+  // Point every Liveshot reference at ?id=<captureId> so this page works with any capture.
+  (function () {
+    var id = new URLSearchParams(location.search).get('id');
+    if (!id) { document.getElementById('missing').hidden = false; return; }
+    id = encodeURIComponent(id);
+    document.querySelector('.ls-link').href = 'http://localhost:4000/s/' + id;
+    document.querySelector('.ls-img').src = 'http://localhost:4000/api/captures/' + id + '/still';
+    document.getElementById('ls-embed').src = '/embed/' + id + '?wake=1';
+  })();
+</script>
+</body>
+</html>

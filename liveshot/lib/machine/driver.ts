@@ -1,5 +1,7 @@
-import type { Capture, Mode } from '../types';
+import type { Capture, Mode, TelemetryEvent } from '../types';
 import type { Recording } from '../recorder';
+
+export interface BranchPlan { requests: { method: string; path: string; body?: string }[]; checkout: boolean; url?: string }
 
 export interface MachineDriver {
   mode: Mode;
@@ -14,6 +16,21 @@ export interface MachineDriver {
   recording?(sandboxId: string): Recording | undefined;
   stepThumb?(sandboxId: string, n: number): Buffer | undefined;
   resetRecording?(sandboxId: string): Promise<void>;
+  /** Optional: lightweight backend-only copy (no browser) for proxy-transport viewer sessions. */
+  spawnProxy?(capture: Capture, name: string): Promise<{ sandboxId: string }>;
+  /**
+   * Optional: fork from any step. A fresh proxy copy from the INITIAL state (no saved state), with the
+   * mutating requests replayed in order. Failing replays (e.g. the bug's 500) are expected and ignored.
+   */
+  spawnProxyAt?(capture: Capture, name: string, plan: BranchPlan): Promise<{ sandboxId: string }>;
+  /** Optional: upstream origin of the app inside this machine, e.g. http://127.0.0.1:51234. */
+  proxyOrigin?(sandboxId: string): Promise<string | undefined>;
+  /** Optional: page metadata restored with the capture (url + whether the checkout drawer was open). */
+  capturePageMeta?(sandboxId: string): Promise<{ url: string; checkout: boolean }>;
+  /** Optional: append shim/proxy telemetry into this machine's Recording. */
+  appendTelemetry?(sandboxId: string, event: TelemetryEvent): void;
+  /** Optional: restart the app server (node server.js) in place, keeping state.json. Used by Patch & Prove. */
+  restartApp?(sandboxId: string): Promise<void>;
 }
 
 export type InputEvent =
